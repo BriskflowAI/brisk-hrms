@@ -33,6 +33,7 @@ The stack serves two Frappe sites from one bench:
 Internet → nginx (ports 80 and 443) → upstream `brisk_frappe` → `frontend` container.
 
 - Nginx site file: `/etc/nginx/sites-enabled/brisk-hrms`.
+- `/etc/hosts` on the VM sends `hrms.briskflow.ai` to `127.0.0.1`, so the HTTPS checks skip company sign-in. Keep this line if you rebuild the VM; without it, every deploy fails its checks.
 - The TLS certificate is from Let's Encrypt. Certbot manages it.
 
 ## Production stack
@@ -145,7 +146,7 @@ printf 'Verified image: %s\n' "$immutable"
 
 One detached systemd service runs the entire operation on the VM.
 One `flock` covers backup, snapshot, switch, migration, checks, and any recovery.
-The workflow polls the durable record and sends the result of its outside HTTPS checks.
+The workflow polls the durable record and sends the result of the HTTPS checks, which it runs on the VM over SSH.
 SSH loss does not stop the service because systemd, rather than SSH, owns it.
 TERM, INT, HUP, and ERR stop the named one-off command container before recovery.
 Recovery uses a fresh Bash process with the same locked descriptor. Failed restore commands leave writers stopped.
@@ -167,7 +168,7 @@ flowchart TD
   D --> E[Switch digest; migrate both sites]
   E --> F[CLI ping and database checks while closed]
   F --> G[Record reopening boundary; reopen sites]
-  G --> H[Runner HTTPS checks]
+  G --> H[HTTPS checks on the VM]
   E -->|failure before reopening| R[Restore old digest plus matching database, configuration, and files]
   F -->|failure before reopening| R
   R --> J[Closed checks; reopen; fail deployment]
@@ -190,7 +191,7 @@ The closed phase follows this order:
 11. Switch to the approved digest and migrate both sites while every application writer stays stopped.
 12. Run `bench --site <site> execute frappe.ping` and a database read for both closed sites.
 13. Record the reopening boundary before the first maintenance-off operation. Resume the scheduler and start workers and web services.
-14. Check both sites over HTTPS from the runner, including `/flow` and its linked script. Retry startup readiness within the record's ten-minute verdict lease, with time reserved for delivery.
+14. Check both sites over HTTPS from the VM (company sign-in blocks a check from outside), including `/flow` and its linked script. Retry startup readiness within the record's ten-minute verdict lease, with time reserved for delivery.
 
 
 The closed check uses Frappe's documented `bench execute` CLI, not an HTTP maintenance bypass.
@@ -226,7 +227,7 @@ The owner confirms the potential data loss before running that command over IAP 
 Before mutation, the command starts supervised access recovery without a backup or an image switch.
 It proves the original service and command container stopped and restores maintenance, scheduler pause, and queue pickup state.
 After mutation, the command requires full restoration using the previous digest and matching backup.
-After a full restore, the owner checks HTTPS from outside and sends `verdict <RECOVERY_ID> pass` to the script after those checks pass.
+After a full restore, the owner runs `deploy/verify-sites.sh` on the VM and sends `verdict <RECOVERY_ID> pass` to the script after those checks pass.
 A failed or absent verdict closes the sites again. The original snapshot remains named in the original record.
 Disk-level disaster recovery remains a separate owner operation; the deploy identities cannot restore snapshots. Only the deployer can delete prefix-limited snapshots through the retention step.
 
