@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Check the production sites from outside, over HTTPS with full certificate checks.
-# The deploy workflow runs this on the runner. A person can run it from any machine.
+# Check the production sites over HTTPS with full certificate checks.
+# Company sign-in (IAP) stands in front of HRMS, so an outside check only meets Google's page.
+# When VM_NAME is set, as in the deploy workflow, the checks run on the VM over SSH instead.
+# There, /etc/hosts sends the HRMS name to the local nginx. A person can also run this on the VM.
 #
 # Usage: verify-sites.sh [--flow-site <host>] <host> [<host>...]
 #
@@ -11,6 +13,7 @@
 #
 # Environment: VERIFY_DEADLINE (UTC epoch); otherwise VERIFY_ATTEMPTS (20).
 # VERIFY_DELAY defaults to 10 seconds. Deadline mode retries until its deadline.
+# VM_NAME, GCP_ZONE and GCP_PROJECT_ID name the VM to run on.
 
 set -euo pipefail
 
@@ -18,6 +21,24 @@ attempts="${VERIFY_ATTEMPTS:-20}"
 delay="${VERIFY_DELAY:-10}"
 deadline="${VERIFY_DEADLINE:-0}"
 [[ "$deadline" =~ ^[0-9]+$ && "$delay" =~ ^[0-9]+$ && "$attempts" =~ ^[1-9][0-9]*$ ]] || exit 2
+
+remaining() { printf '%s\n' "$((deadline - $(date +%s)))"; }
+
+if [[ -n "${VM_NAME:-}" ]]; then
+  printf -v cmd '%q ' env VERIFY_ATTEMPTS="$attempts" VERIFY_DELAY="$delay" VERIFY_DEADLINE="$deadline" bash -s -- "$@"
+  (( deadline > 0 )) || deadline=$(($(date +%s) + 900))
+  while true; do
+    limit=$(($(remaining) + 15))
+    (( limit > 0 )) || { echo "FAIL at readiness deadline: SSH to the VM"; exit 1; }
+    rc=0
+    timeout "$limit" gcloud compute ssh "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT_ID" \
+      --tunnel-through-iap --quiet --ssh-flag=-oConnectTimeout=20 --command "$cmd" < "$0" || rc=$?
+    # 255 is a lost SSH connection, not a failed check. Try again while there is time.
+    (( rc == 255 )) || exit "$rc"
+    sleep "$delay"
+  done
+fi
+
 flow_site=""
 hosts=()
 
@@ -30,7 +51,6 @@ while [[ $# -gt 0 ]]; do
 done
 [[ ${#hosts[@]} -gt 0 ]] || { echo "usage: $0 [--flow-site <host>] <host>..." >&2; exit 2; }
 
-remaining() { printf '%s\n' "$((deadline - $(date +%s)))"; }
 # shellcheck disable=SC2329 # called through the readiness callbacks
 bounded_curl() {
   local max=20 left
