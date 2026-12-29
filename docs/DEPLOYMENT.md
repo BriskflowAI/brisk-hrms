@@ -1,6 +1,6 @@
 # Production deployment (GCP)
 
-This file is public. Real project IDs, IP addresses, account names and bucket names are replaced with `<PLACEHOLDERS>`. The real values are in the team's private notes.
+This file must stay safe to publish. Real project IDs, IP addresses, account names and bucket names are replaced with `<PLACEHOLDERS>`. The real values are in the team's private notes.
 
 Verified on 2026-10-03 by read-only inspection of the VM and the GCP project.
 This file holds no secrets. Passwords and keys are in the `.env` file on the VM.
@@ -104,7 +104,8 @@ Runner speed and peak disk use still need a real build to confirm these limits.
 
 Use a separate Linux build machine with Docker Buildx, Git, Python, `jq`, `envsubst`, and the Cloud SDK.
 Do not build on the production VM while it serves traffic.
-Supply the repository secret values through your shell. Never save real infrastructure values in this public repository.
+Supply the repository secret values through your shell. Never save real infrastructure values in this repository.
+Sign in to `gh` with write access to this repository; the source tag step uses it.
 Use the tested full `SHA` and repository name as `GITHUB_REPOSITORY`.
 Authenticate through WIF as `BUILDER_SERVICE_ACCOUNT`; the workflow uses `WIF_PROVIDER_BUILD`.
 
@@ -303,7 +304,7 @@ The runner build removes that path. The builder needs no source bucket or Cloud 
 | Repository secrets | `GCP_PROJECT_ID`, `GCP_REGION`, `AR_REPOSITORY`, `IMAGE_NAME`, `BUILDER_SERVICE_ACCOUNT`, `WIF_PROVIDER_BUILD`, `WIF_PROVIDER_DEPLOY` |
 | `production` environment secrets | `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_ZONE`, `VM_NAME`, `VM_DISK`, `AR_REPOSITORY`, `IMAGE_NAME`, `DEPLOY_DIR`, `SITES`, `FLOW_SITE`, `BACKUP_BUCKET`, `DEPLOYER_SERVICE_ACCOUNT`, `WIF_PROVIDER_DEPLOY` |
 
-Owner decision, 2026-10-14: all infrastructure values use GitHub secrets because this repository and its Actions logs are public.
+Owner decision, 2026-10-14: all infrastructure values use GitHub secrets because this repository and its Actions logs were public. Keep them as secrets if the repository becomes private.
 GitHub variables print unmasked in step headers, command output, and summaries. Secrets receive automatic `***` masking in logs.
 The production guard also masks each hostname from `SITES` because HTTPS checks and VM logs print them separately.
 Use the same names shown above. Plan and build use repository secrets; deploy uses secrets from `production`.
@@ -322,7 +323,7 @@ gh secret set GCP_PROJECT_ID -R '<repo>' --env production --body '<GCP_PROJECT_I
 ```
 
 Repeat these commands for every required name at each scope. See [`gh secret set`](https://cli.github.com/manual/gh_secret_set).
-Never put real infrastructure values in this public repository.
+Never put real infrastructure values in this repository.
 
 Unset secrets read as empty strings. Guards use environment values and boolean step outputs, without secrets in `if:` expressions.
 GitHub can drop secret-bearing job outputs, so the full registry reference stays within each job.
