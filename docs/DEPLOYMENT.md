@@ -82,9 +82,13 @@ Only the non-secret `sha256:` digest crosses from build to deploy; the plan pass
 The deploy job rebuilds the full reference from its own secrets and validates the digest form.
 VM preflight pulls that exact digest and requires its revision label to equal the tested SHA before the write freeze.
 Manual deploys retain their ancestry and matching-backup checks.
+The VM reads GitHub for the ancestry and `main` head checks with the deploy job's read-only token.
+The token arrives on standard input, never enters the request or the record, and is deleted before the switch or when the run stops. Owner recovery does not read GitHub.
 The build job needs `contents: write` for source-tag creation. Other jobs use read-only repository access.
 `deploy/build.env` pins the build inputs. Change app versions through a reviewed pull request.
 GitHub Actions builds the image on its Ubuntu runner with the preinstalled Docker Buildx and BuildKit.
+The build clones HRMS from the runner's own checkout (`frappe_docker/hrms.git`), not from GitHub.
+So the repository can be private, and no GitHub token enters the image build.
 The rendered `apps.json` is a BuildKit secret named `apps_json`, never a build argument.
 The build uses the pinned layered Containerfile, all four build arguments, and the full source revision label.
 Docker loads the image locally, then pushes it with a fresh builder WIF access token. No service account key is used.
@@ -111,7 +115,7 @@ From the repository root, repeat these workflow steps before the command below:
 3. Run **Require immutable tags and resolve existing image** with `TAG=${IMAGE_TAG_PREFIX}-${SHA:0:12}`.
 4. If the tag exists, skip the build and run **Bind the built image to the full SHA and digest**.
 5. For a new tag, check at least 24 GiB free in the workspace and Docker storage.
-6. Run **Render apps.json**, including its Containerfile patch that checks the cloned HRMS HEAD.
+6. Run **Render apps.json**. It also copies the tested commit to `frappe_docker/hrms.git` and patches the Containerfile to clone and check that copy.
 
 Use Bash. The following command assumes these preparation steps passed and the image tag does not exist:
 
@@ -187,7 +191,7 @@ The closed phase follows this order:
 7. Upload each component with a create-only generation precondition. Use exact-object resumable API insertion. Verify its size and MD5; record its generation and SHA256.
 8. Upload a manifest that binds both sites, their components, and the previous immutable image.
 9. Snapshot the deployment disk with a name that includes the run ID and run attempt.
-10. Reject an automatic request whose tested SHA no longer equals the public `main` head immediately before switching.
+10. Reject an automatic request whose tested SHA no longer equals the `main` head immediately before switching.
 11. Switch to the approved digest and migrate both sites while every application writer stays stopped.
 12. Run `bench --site <site> execute frappe.ping` and a database read for both closed sites.
 13. Record the reopening boundary before the first maintenance-off operation. Resume the scheduler and start workers and web services.

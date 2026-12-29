@@ -294,6 +294,7 @@ jobs:
       - name: Verify or create the exact HRMS source tag
         run: |
           set -euo pipefail
+          gh auth setup-git   # git reads this repository with GH_TOKEN, so it can be private
           tag="build-${SHA:0:12}"
           refs="$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$tag" "refs/tags/$tag^{}")"
           if [[ -z "$refs" ]]; then
@@ -349,15 +350,23 @@ jobs:
           # shellcheck disable=SC2016  # envsubst needs the literal variable names
           envsubst '${ERPNEXT_REF} ${CRM_REF} ${HRMS_REPO_URL} ${HRMS_REF}' < deploy/apps.json > frappe_docker/apps.json
           jq -e . frappe_docker/apps.json >/dev/null
+          # The build clones HRMS from this checkout, not from GitHub. The repository can be
+          # private, and no token reaches the third-party install scripts inside the build.
+          git init -q --bare frappe_docker/hrms.git
+          git -C frappe_docker/hrms.git fetch -q --depth 1 "file://$PWD" "$SHA:refs/tags/$HRMS_REF"
           # Assert the actual cloned HRMS HEAD before frappe_docker removes .git.
           python3 - <<'PYTHON'
+          import os
           from pathlib import Path
           path = Path("frappe_docker/images/layered/Containerfile")
           text = path.read_text()
           arg = 'ARG CACHE_BUST=""'
           check = '  find apps -mindepth 1 -path "*/.git" | xargs rm -fr'
-          assert text.count(arg) == 1 and text.count(check) == 1
-          text = text.replace(arg, arg + "\nARG HRMS_SOURCE_SHA")
+          init = "  bench init ${APP_INSTALL_ARGS}"
+          assert text.count(arg) == 1 and text.count(check) == 1 and text.count(init) == 1
+          text = text.replace(arg, arg + "\nARG HRMS_SOURCE_SHA\nCOPY --chown=frappe:frappe hrms.git /opt/hrms.git")
+          text = text.replace(init, "  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.file:///opt/hrms.git.insteadOf "
+                              "GIT_CONFIG_VALUE_0=" + os.environ["HRMS_REPO_URL"] + init)
           text = text.replace(check, '  test "$(git -C apps/hrms rev-parse HEAD)" = "${HRMS_SOURCE_SHA}" && ' + chr(92) + chr(10) + check)
           path.write_text(text)
           PYTHON
@@ -615,6 +624,8 @@ jobs:
       - name: Launch the supervised transaction
         if: steps.config.outputs.ready == 'true'
         id: launch
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only; the VM checks commit order and the main head with it
         run: |
           set -euo pipefail
           id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -622,7 +633,7 @@ jobs:
             --zone "$GCP_ZONE" --project "$GCP_PROJECT_ID" --tunnel-through-iap --quiet
           gcloud compute scp "$RUNNER_TEMP/request.json" "${VM_NAME}:/tmp/deploy-request-$id.json" \
             --zone "$GCP_ZONE" --project "$GCP_PROJECT_ID" --tunnel-through-iap --quiet
-          "$RUNNER_TEMP/vm.sh" start "/tmp/deploy-request-$id.json"
+          "$RUNNER_TEMP/vm.sh" start "/tmp/deploy-request-$id.json" <<< "$GH_TOKEN"
 
       - name: Poll durable state, then check HTTPS from the runner
         if: steps.config.outputs.ready == 'true'
