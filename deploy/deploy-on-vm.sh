@@ -842,6 +842,11 @@ operation() {
     COMMAND_IMAGE=$IMAGE
     local site
     record migrating
+    local flow_site
+    flow_site=$(jq -r '.flow_site // ""' "$RUN_DIR/request.json")
+    if [[ -n "$flow_site" ]] && ! run_backend bench --site "$flow_site" list-apps | grep -qE '^briskrew([[:space:]]|$)'; then
+      run_backend bench --site "$flow_site" install-app briskrew
+    fi
     for site in "${SITES[@]}"; do run_backend bench --site "$site" migrate; done
     record closed_checks
     for site in "${SITES[@]}"; do apply_scheduler_state "$site"; done

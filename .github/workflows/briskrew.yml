@@ -1,8 +1,8 @@
 name: briskrew
 
-# Guards briskrew on main, the production line (Frappe HR v16): the three front ends build, and
-# briskrew's server tests pass on Frappe and ERPNext version-16. Runs on pull requests into main, on
-# pushes to main, and by hand (the weekly v16 sync starts it on its branch).
+# Guards the standalone briskrew production deploy recipe on main.
+# The briskrew app itself (Python, Vue Islands build, Frappe v16.68.0 install, and tests)
+# is verified by CI in https://github.com/BriskflowAI/briskrew.
 on:
   pull_request:
     branches: [main]
@@ -15,101 +15,56 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Front ends build
+  verify-deploy-recipe:
+    name: Verify standalone briskrew deploy recipe
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-
-      # The root install also installs frontend/, roster/ and flow/ (postinstall).
-      - name: Install
-        run: yarn install
-
-      - name: Build employee app, roster and briskrew
-        run: yarn build
-
-      - name: briskrew page was produced
-        run: test -s hrms/www/flow.html && test -n "$(ls hrms/public/flow/assets/*.js)"
-
-  server:
-    name: briskrew server tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    services:
-      mysql:
-        image: mariadb:11.8
-        env:
-          MARIADB_ROOT_PASSWORD: "root"
-        ports:
-          - 3306:3306
-        options: --health-cmd="mariadb-admin ping" --health-interval=5s --health-timeout=2s --health-retries=3
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-
-      - name: Add to hosts
-        run: echo "127.0.0.1 test_site" | sudo tee -a /etc/hosts
-
-      # The same bench the upstream v16 CI builds: Frappe and ERPNext version-16, with this
-      # checkout as hrms.
-      - name: Install
-        run: bash ${GITHUB_WORKSPACE}/.github/helper/install.sh
-        env:
-          FRAPPE_BRANCH: version-16
-          ERPNEXT_BRANCH: version-16
-          GITHUB_BASE_REF: version-16
-
-      - name: Run briskrew tests
-        working-directory: /home/runner/frappe-bench
+      - name: Verify pinned versions and apps.json
         run: |
-          failed=""
-          for t in ${GITHUB_WORKSPACE}/hrms/briskrew/test_*.py; do
-            module="hrms.briskrew.$(basename "$t" .py)"
-            echo "::group::$module"
-            bench --site test_site run-tests --module "$module" || failed="$failed $module"
-            echo "::endgroup::"
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          source deploy/build.env
+          for var in FRAPPE_DOCKER_SHA FRAPPE_REF ERPNEXT_REF HRMS_REF CRM_REF BRISKREW_REF BRISKREW_SOURCE_SHA IMAGE_TAG_PREFIX; do
+            val="${!var:-}"
+            [[ -n "$val" ]] || { echo "::error::Missing $var in deploy/build.env"; exit 1; }
+            echo "$var=$val"
           done
-          if [ -n "$failed" ]; then echo "::error::Failing:$failed"; exit 1; fi
+          export ERPNEXT_REF HRMS_REF CRM_REF BRISKREW_REF
+          # shellcheck disable=SC2016  # envsubst needs the literal variable names
+          rendered="$(envsubst '${ERPNEXT_REF} ${HRMS_REF} ${CRM_REF} ${BRISKREW_REF}' < deploy/apps.json)"
+          echo "$rendered"
+          if grep -q '\${' <<< "$rendered"; then
+            echo "::error::Unsubstituted variable left in rendered apps.json"
+            exit 1
+          fi
+          jq -e --arg erpnext "$ERPNEXT_REF" --arg hrms "$HRMS_REF" --arg crm "$CRM_REF" --arg briskrew "$BRISKREW_REF" '
+            length == 4
+            and any(.[]; .url == "https://github.com/frappe/erpnext" and .branch == $erpnext)
+            and any(.[]; .url == "https://github.com/frappe/hrms" and .branch == $hrms)
+            and any(.[]; .url == "https://github.com/frappe/crm" and .branch == $crm)
+            and any(.[]; .url == "https://github.com/BriskflowAI/briskrew" and .branch == $briskrew)
+          ' <<< "$rendered" >/dev/null
 
-      # bench build is what the production image runs; it must build briskrew too.
-      - name: Build briskrew through bench
-        working-directory: /home/runner/frappe-bench
+      - name: Verify briskrew release tag matches pinned source SHA
         run: |
-          bench build --app hrms
-          test -s apps/hrms/hrms/www/flow.html
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          source deploy/build.env
+          refs="$(git ls-remote --tags "https://github.com/BriskflowAI/briskrew.git" "refs/tags/${BRISKREW_REF}" "refs/tags/${BRISKREW_REF}^{}")"
+          [[ -n "$refs" ]] || { echo "::error::Tag ${BRISKREW_REF} not found on BriskflowAI/briskrew"; exit 1; }
+          target="$(awk '$2 ~ /\^\{\}$/ {print $1}' <<< "$refs")"
+          [[ -n "$target" ]] || target="$(awk '{print $1}' <<< "$refs")"
+          echo "Tag ${BRISKREW_REF} -> ${target}"
+          [[ "$target" == "$BRISKREW_SOURCE_SHA" ]] || {
+            echo "::error::Tag ${BRISKREW_REF} points to ${target}, expected ${BRISKREW_SOURCE_SHA}"
+            exit 1
+          }
 
-      - name: Seed the demo team
-        working-directory: /home/runner/frappe-bench
+      - name: Check deploy script syntax
         run: |
-          bench --site test_site set-config developer_mode 1
-          bench --site test_site execute hrms.briskrew.demo.seed
-
-      # The web server from install.sh (bench start) is still running on test_site:8000.
-      - name: Browser tests
-        working-directory: ${{ github.workspace }}/flow/e2e
-        env:
-          E2E_BASE_URL: http://test_site:8000
-        run: |
-          npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium
-          npx playwright test
-
-      - name: Keep browser test results
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-results
-          path: flow/e2e/test-results
-          if-no-files-found: ignore
+          set -euo pipefail
+          bash -n deploy/deploy-on-vm.sh
+          bash -n deploy/verify-sites.sh
