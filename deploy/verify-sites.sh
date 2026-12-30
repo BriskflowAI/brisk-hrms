@@ -91,7 +91,7 @@ flow_ok() {
     301|302|303|307|308) ;;
     *) echo "expected redirect on /flow, got HTTP ${status}"; return 1 ;;
   esac
-  [[ "$loc" == *"/app/briskrew-home"* ]] || { echo "unexpected /flow redirect target: ${loc}"; return 1; }
+  [[ "$loc" == *"/desk/briskrew-home"* ]] || { echo "unexpected /flow redirect target: ${loc}"; return 1; }
   bounded_curl -fsS -o /dev/null "https://${host}/assets/briskrew/css/briskrew-desk.css" || return 1
   assets="$(bounded_curl -fsS "https://${host}/assets/assets.json")" || return 1
   asset="$(jq -er '.["briskrew.home.island.js"] // empty' <<< "$assets")" || return 1
