@@ -860,15 +860,16 @@ operation() {
     local site
     record migrating
     sync_apps_txt
+    for site in "${SITES[@]}"; do run_backend bench --site "$site" migrate; done
     local flow_site
     flow_site=$(jq -r '.flow_site // ""' "$RUN_DIR/request.json")
     if [[ -n "$flow_site" ]]; then
       run_backend bench --site "$flow_site" list-apps > "$RUN_DIR/list-apps.out"
       if ! grep -qE '^briskrew([[:space:]]|$)' "$RUN_DIR/list-apps.out"; then
         run_backend bench --site "$flow_site" install-app briskrew
+        run_backend bench --site "$flow_site" migrate
       fi
     fi
-    for site in "${SITES[@]}"; do run_backend bench --site "$site" migrate; done
     record closed_checks
     for site in "${SITES[@]}"; do apply_scheduler_state "$site"; done
     closed_checks
