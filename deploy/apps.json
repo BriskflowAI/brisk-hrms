@@ -4,11 +4,15 @@
     "branch": "${ERPNEXT_REF}"
   },
   {
-    "url": "${HRMS_REPO_URL}",
+    "url": "https://github.com/frappe/hrms",
     "branch": "${HRMS_REF}"
   },
   {
     "url": "https://github.com/frappe/crm",
     "branch": "${CRM_REF}"
+  },
+  {
+    "url": "https://github.com/BriskflowAI/briskrew",
+    "branch": "${BRISKREW_REF}"
   }
 ]

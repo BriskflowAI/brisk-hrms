@@ -261,7 +261,10 @@ jobs:
             echo "frappe_docker_sha=$FRAPPE_DOCKER_SHA"
             echo "frappe_ref=$FRAPPE_REF"
             echo "erpnext_ref=$ERPNEXT_REF"
+            echo "hrms_ref=$HRMS_REF"
             echo "crm_ref=$CRM_REF"
+            echo "briskrew_ref=$BRISKREW_REF"
+            echo "briskrew_source_sha=$BRISKREW_SOURCE_SHA"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out frappe_docker at the pinned commit
@@ -342,14 +345,15 @@ jobs:
         if: steps.exists.outputs.found == 'false'
         env:
           ERPNEXT_REF: ${{ steps.pins.outputs.erpnext_ref }}
+          HRMS_REF: ${{ steps.pins.outputs.hrms_ref }}
           CRM_REF: ${{ steps.pins.outputs.crm_ref }}
+          BRISKREW_REF: ${{ steps.pins.outputs.briskrew_ref }}
         run: |
           set -euo pipefail
-          export HRMS_REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
           # shellcheck disable=SC2016  # envsubst needs the literal variable names
-          envsubst '${ERPNEXT_REF} ${CRM_REF} ${HRMS_REPO_URL} ${HRMS_REF}' < deploy/apps.json > frappe_docker/apps.json
+          envsubst '${ERPNEXT_REF} ${HRMS_REF} ${CRM_REF} ${BRISKREW_REF}' < deploy/apps.json > frappe_docker/apps.json
           jq -e . frappe_docker/apps.json >/dev/null
-          # Assert the actual cloned HRMS HEAD before frappe_docker removes .git.
+          # Assert the actual cloned briskrew HEAD before frappe_docker removes .git.
           python3 - <<'PYTHON'
           from pathlib import Path
           path = Path("frappe_docker/images/layered/Containerfile")
@@ -357,8 +361,8 @@ jobs:
           arg = 'ARG CACHE_BUST=""'
           check = '  find apps -mindepth 1 -path "*/.git" | xargs rm -fr'
           assert text.count(arg) == 1 and text.count(check) == 1
-          text = text.replace(arg, arg + "\nARG HRMS_SOURCE_SHA")
-          text = text.replace(check, '  test "$(git -C apps/hrms rev-parse HEAD)" = "${HRMS_SOURCE_SHA}" && ' + chr(92) + chr(10) + check)
+          text = text.replace(arg, arg + "\nARG BRISKREW_SOURCE_SHA")
+          text = text.replace(check, '  test "$(git -C apps/briskrew rev-parse HEAD)" = "${BRISKREW_SOURCE_SHA}" && ' + chr(92) + chr(10) + check)
           path.write_text(text)
           PYTHON
 
@@ -368,6 +372,7 @@ jobs:
         env:
           IMAGE: ${{ steps.exists.outputs.image }}
           FRAPPE_REF: ${{ steps.pins.outputs.frappe_ref }}
+          BRISKREW_SOURCE_SHA: ${{ steps.pins.outputs.briskrew_source_sha }}
           DOCKER_BUILDKIT: '1'
         run: |
           set -euo pipefail
@@ -376,7 +381,7 @@ jobs:
             --build-arg "FRAPPE_BRANCH=$FRAPPE_REF" \
             --build-arg FRAPPE_PATH=https://github.com/frappe/frappe \
             --build-arg "CACHE_BUST=$SHA" \
-            --build-arg "HRMS_SOURCE_SHA=$SHA" \
+            --build-arg "BRISKREW_SOURCE_SHA=$BRISKREW_SOURCE_SHA" \
             --label "org.opencontainers.image.revision=$SHA" \
             --tag "$IMAGE" \
             --file frappe_docker/images/layered/Containerfile \
@@ -588,11 +593,11 @@ jobs:
           [[ -z "$PREVIOUS_SHA" || "$PREVIOUS_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::previous_sha must be a full 40-character commit SHA."; exit 1; }
           id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           jq -n --arg id "$id" --arg image "$image" --arg sha "$SOURCE_SHA" \
-            --arg deploy_dir "$DEPLOY_DIR" --arg sites "$SITES" --arg backup_bucket "$BACKUP_BUCKET" \
+            --arg deploy_dir "$DEPLOY_DIR" --arg sites "$SITES" --arg flow_site "$FLOW_SITE" --arg backup_bucket "$BACKUP_BUCKET" \
             --arg project "$GCP_PROJECT_ID" --arg zone "$GCP_ZONE" --arg region "$GCP_REGION" \
             --arg disk "$VM_DISK" --arg repository "$GITHUB_REPOSITORY" \
             --arg restore_folder "$RESTORE_FOLDER" --arg previous_sha "$PREVIOUS_SHA" --argjson automatic "$AUTOMATIC" \
-            '{id:$id,image:$image,sha:$sha,deploy_dir:$deploy_dir,sites:$sites,backup_bucket:$backup_bucket,
+            '{id:$id,image:$image,sha:$sha,deploy_dir:$deploy_dir,sites:$sites,flow_site:$flow_site,backup_bucket:$backup_bucket,
               project:$project,zone:$zone,region:$region,disk:$disk,repository:$repository,
               restore_folder:$restore_folder,previous_sha:$previous_sha,automatic:$automatic}' > "$RUNNER_TEMP/request.json"
           # All remote arguments are quoted; JSON is parsed as data on the VM.
