@@ -522,7 +522,7 @@ jobs:
                       all(matches(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part) for part in value.split(".")))
           site_list = os.environ.get("SITES", "").split()
           def sites(value):
-              return len(site_list)==2 and len(set(site_list))==2 and " ".join(site_list)==value and all(hostname(site) for site in site_list)
+              return len(site_list)>=1 and len(set(site_list))==len(site_list) and " ".join(site_list)==value and all(hostname(site) for site in site_list)
           def deploy_dir(value):
               return (matches(r"/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+", value)
                       and all(part not in (".", "..") for part in value.split("/")[1:]))
