@@ -313,6 +313,7 @@ An organization owner sets this up before briskrew becomes private:
 2. Install it on `briskrew` only.
 3. In the app's **Credentials** > **Workload federation**, add a policy for repository `brisk-hrms`, workflow file `.github/workflows/deploy.yml`, branch `main`, and events `workflow_run` and `workflow_dispatch`.
 4. In this repository, add the Actions variable `BRISKREW_READER_CLIENT_ID` with the app's client ID. It is not a secret.
+5. Complete one deployment that builds a new image. Confirm that **Get a read-only token for briskrew** ran and passed. Only then make briskrew private.
 
 While the variable is unset, the build reads briskrew with its own token, which works only while briskrew is public.
 Workload federation for GitHub Apps is in public preview as of January 2027. See [GitHub's guide](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app).
