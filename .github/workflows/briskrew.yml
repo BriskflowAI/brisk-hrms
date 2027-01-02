@@ -48,21 +48,8 @@ jobs:
             and any(.[]; .url == "https://github.com/BriskflowAI/briskrew" and .branch == $briskrew)
           ' <<< "$rendered" >/dev/null
 
-      - name: Verify briskrew release tag matches pinned source SHA
-        run: |
-          set -euo pipefail
-          # shellcheck disable=SC1091
-          source deploy/build.env
-          refs="$(git ls-remote --tags "https://github.com/BriskflowAI/briskrew.git" "refs/tags/${BRISKREW_REF}" "refs/tags/${BRISKREW_REF}^{}")"
-          [[ -n "$refs" ]] || { echo "::error::Tag ${BRISKREW_REF} not found on BriskflowAI/briskrew"; exit 1; }
-          target="$(awk '$2 ~ /\^\{\}$/ {print $1}' <<< "$refs")"
-          [[ -n "$target" ]] || target="$(awk '{print $1}' <<< "$refs")"
-          echo "Tag ${BRISKREW_REF} -> ${target}"
-          [[ "$target" == "$BRISKREW_SOURCE_SHA" ]] || {
-            echo "::error::Tag ${BRISKREW_REF} points to ${target}, expected ${BRISKREW_SOURCE_SHA}"
-            exit 1
-          }
-
+      # The deploy workflow checks the briskrew tag against its pinned commit before it builds.
+      # Pull request runs cannot read briskrew when it is private.
       - name: Check deploy script syntax
         run: |
           set -euo pipefail

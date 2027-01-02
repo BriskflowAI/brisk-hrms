@@ -1,6 +1,6 @@
 # Production deployment (GCP)
 
-This file is public. Real project IDs, IP addresses, account names and bucket names are replaced with `<PLACEHOLDERS>`. The real values are in the team's private notes.
+This file must stay safe to publish. Real project IDs, IP addresses, account names and bucket names are replaced with `<PLACEHOLDERS>`. The real values are in the team's private notes.
 
 Verified on 2026-10-03 by read-only inspection of the VM and the GCP project.
 This file holds no secrets. Passwords and keys are in the `.env` file on the VM.
@@ -71,10 +71,10 @@ Any other case, or any API error, deploys as before. So a docs-only merge after 
 ### Build provenance
 
 The pinned `frappe_docker` layered build clones apps through `bench init` and `apps.json`.
-It has no direct hook for a checked-out HRMS directory. The pipeline uses build choice **(b)**.
+HRMS comes from the public `frappe/hrms` release tag. Our own app comes from `BriskflowAI/briskrew`.
 The workflow creates `build-<sha12>` and verifies its target against the full tested SHA, including annotated-tag targets.
 An existing mismatched tag fails the build. GitHub source tags must be protected against update and deletion.
-Before removing Git metadata, the build checks the cloned HRMS HEAD against that full SHA.
+Before removing Git metadata, the build checks the cloned briskrew HEAD against `BRISKREW_SOURCE_SHA`.
 The resulting image has the full SHA in `org.opencontainers.image.revision`.
 An existing registry image must have the same label. Artifact Registry tag immutability is mandatory.
 The reviewer approves the image digest; the automatic deploy uses that digest without resolving its tag again.
@@ -82,9 +82,13 @@ Only the non-secret `sha256:` digest crosses from build to deploy; the plan pass
 The deploy job rebuilds the full reference from its own secrets and validates the digest form.
 VM preflight pulls that exact digest and requires its revision label to equal the tested SHA before the write freeze.
 Manual deploys retain their ancestry and matching-backup checks.
+The VM reads GitHub for the ancestry and `main` head checks with the deploy job's read-only token.
+The token arrives on standard input, never enters the request or the record, and is deleted before the switch or when the run stops. Owner recovery does not read GitHub.
 The build job needs `contents: write` for source-tag creation. Other jobs use read-only repository access.
 `deploy/build.env` pins the build inputs. Change app versions through a reviewed pull request.
 GitHub Actions builds the image on its Ubuntu runner with the preinstalled Docker Buildx and BuildKit.
+The runner fetches briskrew at its pinned tag into `frappe_docker/briskrew.git` and fails if the tag does not point at `BRISKREW_SOURCE_SHA`.
+The image build clones briskrew from that copy, not from GitHub. So both repositories can be private, and no GitHub token enters the image build.
 The rendered `apps.json` is a BuildKit secret named `apps_json`, never a build argument.
 The build uses the pinned layered Containerfile, all four build arguments, and the full source revision label.
 Docker loads the image locally, then pushes it with a fresh builder WIF access token. No service account key is used.
@@ -100,18 +104,19 @@ Runner speed and peak disk use still need a real build to confirm these limits.
 
 Use a separate Linux build machine with Docker Buildx, Git, Python, `jq`, `envsubst`, and the Cloud SDK.
 Do not build on the production VM while it serves traffic.
-Supply the repository secret values through your shell. Never save real infrastructure values in this public repository.
+Supply the repository secret values through your shell. Never save real infrastructure values in this repository.
+Sign in to `gh` with write access to this repository and read access to briskrew; the source tag and fetch steps use it.
 Use the tested full `SHA` and repository name as `GITHUB_REPOSITORY`.
 Authenticate through WIF as `BUILDER_SERVICE_ACCOUNT`; the workflow uses `WIF_PROVIDER_BUILD`.
 
 From the repository root, repeat these workflow steps before the command below:
 
 1. Read `deploy/build.env` and check out `frappe_docker` at `FRAPPE_DOCKER_SHA` into `frappe_docker/`.
-2. Run **Verify or create the exact HRMS source tag**. Export its verified `HRMS_REF` for the rendering step.
+2. Run **Verify or create the exact HRMS source tag**.
 3. Run **Require immutable tags and resolve existing image** with `TAG=${IMAGE_TAG_PREFIX}-${SHA:0:12}`.
 4. If the tag exists, skip the build and run **Bind the built image to the full SHA and digest**.
 5. For a new tag, check at least 24 GiB free in the workspace and Docker storage.
-6. Run **Render apps.json**, including its Containerfile patch that checks the cloned HRMS HEAD.
+6. Run **Fetch briskrew at the pinned tag**, then **Render apps.json** with the refs from `deploy/build.env`. The second step patches the Containerfile to clone and check the fetched copy.
 
 Use Bash. The following command assumes these preparation steps passed and the image tag does not exist:
 
@@ -125,7 +130,7 @@ DOCKER_BUILDKIT=1 docker buildx build --load \
   --build-arg "FRAPPE_BRANCH=$FRAPPE_REF" \
   --build-arg FRAPPE_PATH=https://github.com/frappe/frappe \
   --build-arg "CACHE_BUST=$SHA" \
-  --build-arg "HRMS_SOURCE_SHA=$SHA" \
+  --build-arg "BRISKREW_SOURCE_SHA=$BRISKREW_SOURCE_SHA" \
   --label "org.opencontainers.image.revision=$SHA" \
   --tag "$IMAGE" \
   --file frappe_docker/images/layered/Containerfile \
@@ -187,7 +192,7 @@ The closed phase follows this order:
 7. Upload each component with a create-only generation precondition. Use exact-object resumable API insertion. Verify its size and MD5; record its generation and SHA256.
 8. Upload a manifest that binds both sites, their components, and the previous immutable image.
 9. Snapshot the deployment disk with a name that includes the run ID and run attempt.
-10. Reject an automatic request whose tested SHA no longer equals the public `main` head immediately before switching.
+10. Reject an automatic request whose tested SHA no longer equals the `main` head immediately before switching.
 11. Switch to the approved digest and migrate both sites while every application writer stays stopped.
 12. Run `bench --site <site> execute frappe.ping` and a database read for both closed sites.
 13. Record the reopening boundary before the first maintenance-off operation. Resume the scheduler and start workers and web services.
@@ -299,7 +304,21 @@ The runner build removes that path. The builder needs no source bucket or Cloud 
 | Repository secrets | `GCP_PROJECT_ID`, `GCP_REGION`, `AR_REPOSITORY`, `IMAGE_NAME`, `BUILDER_SERVICE_ACCOUNT`, `WIF_PROVIDER_BUILD`, `WIF_PROVIDER_DEPLOY` |
 | `production` environment secrets | `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_ZONE`, `VM_NAME`, `VM_DISK`, `AR_REPOSITORY`, `IMAGE_NAME`, `DEPLOY_DIR`, `SITES`, `FLOW_SITE`, `BACKUP_BUCKET`, `DEPLOYER_SERVICE_ACCOUNT`, `WIF_PROVIDER_DEPLOY` |
 
-Owner decision, 2026-10-14: all infrastructure values use GitHub secrets because this repository and its Actions logs are public.
+#### Read access to a private briskrew
+
+The build job's own token cannot read another private repository. A GitHub App gives it a one-hour, read-only token. No key is stored.
+An organization owner sets this up before briskrew becomes private:
+
+1. Register a GitHub App owned by the organization. Allow installation only on this account, turn off its webhook, and grant only **Contents: Read-only**.
+2. Install it on `briskrew` only.
+3. In the app's **Credentials** > **Workload federation**, add a policy for repository `brisk-hrms`, workflow file `.github/workflows/deploy.yml`, branch `main`, and events `workflow_run` and `workflow_dispatch`.
+4. In this repository, add the Actions variable `BRISKREW_READER_CLIENT_ID` with the app's client ID. It is not a secret.
+5. Complete one deployment that builds a new image. Confirm that **Get a read-only token for briskrew** ran and passed. Only then make briskrew private.
+
+While the variable is unset, the build reads briskrew with its own token, which works only while briskrew is public.
+Workload federation for GitHub Apps is in public preview as of January 2027. See [GitHub's guide](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app).
+
+Owner decision, 2026-10-14: all infrastructure values use GitHub secrets because this repository and its Actions logs were public. Keep them as secrets if the repository becomes private.
 GitHub variables print unmasked in step headers, command output, and summaries. Secrets receive automatic `***` masking in logs.
 The production guard also masks each hostname from `SITES` because HTTPS checks and VM logs print them separately.
 Use the same names shown above. Plan and build use repository secrets; deploy uses secrets from `production`.
@@ -318,7 +337,7 @@ gh secret set GCP_PROJECT_ID -R '<repo>' --env production --body '<GCP_PROJECT_I
 ```
 
 Repeat these commands for every required name at each scope. See [`gh secret set`](https://cli.github.com/manual/gh_secret_set).
-Never put real infrastructure values in this public repository.
+Never put real infrastructure values in this repository.
 
 Unset secrets read as empty strings. Guards use environment values and boolean step outputs, without secrets in `if:` expressions.
 GitHub can drop secret-bearing job outputs, so the full registry reference stays within each job.

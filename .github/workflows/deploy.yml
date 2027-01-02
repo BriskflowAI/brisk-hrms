@@ -297,6 +297,7 @@ jobs:
       - name: Verify or create the exact HRMS source tag
         run: |
           set -euo pipefail
+          gh auth setup-git   # git reads this repository with GH_TOKEN, so it can be private
           tag="build-${SHA:0:12}"
           refs="$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$tag" "refs/tags/$tag^{}")"
           if [[ -z "$refs" ]]; then
@@ -341,6 +342,40 @@ jobs:
             fi
           done
 
+      # Keyless: the app trusts this workflow on main and can only read briskrew.
+      # Leave the variable unset while briskrew is public.
+      - name: Get a read-only token for briskrew
+        if: steps.exists.outputs.found == 'false' && vars.BRISKREW_READER_CLIENT_ID != ''
+        id: briskrew_token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BRISKREW_READER_CLIENT_ID }}
+          owner: BriskflowAI
+          repositories: briskrew
+          permission-contents: read
+
+      # The image build clones briskrew from this copy, not from GitHub, so no token
+      # reaches the third-party install scripts inside the build.
+      - name: Fetch briskrew at the pinned tag
+        if: steps.exists.outputs.found == 'false'
+        env:
+          GH_TOKEN: ${{ steps.briskrew_token.outputs.token || github.token }}
+          BRISKREW_REF: ${{ steps.pins.outputs.briskrew_ref }}
+          BRISKREW_SOURCE_SHA: ${{ steps.pins.outputs.briskrew_source_sha }}
+        run: |
+          set -euo pipefail
+          git init -q --bare frappe_docker/briskrew.git
+          git -C frappe_docker/briskrew.git fetch -q --depth 1 https://github.com/BriskflowAI/briskrew.git \
+            "refs/tags/$BRISKREW_REF:refs/tags/$BRISKREW_REF" || {
+            echo "::error::Cannot read briskrew $BRISKREW_REF. If briskrew is private, check the reader app in docs/DEPLOYMENT.md."
+            exit 1
+          }
+          target="$(git -C frappe_docker/briskrew.git rev-parse "refs/tags/$BRISKREW_REF^{commit}")"
+          [[ "$target" == "$BRISKREW_SOURCE_SHA" ]] || {
+            echo "::error::briskrew $BRISKREW_REF points to $target, expected $BRISKREW_SOURCE_SHA."
+            exit 1
+          }
+
       - name: Render apps.json
         if: steps.exists.outputs.found == 'false'
         env:
@@ -360,8 +395,11 @@ jobs:
           text = path.read_text()
           arg = 'ARG CACHE_BUST=""'
           check = '  find apps -mindepth 1 -path "*/.git" | xargs rm -fr'
-          assert text.count(arg) == 1 and text.count(check) == 1
-          text = text.replace(arg, arg + "\nARG BRISKREW_SOURCE_SHA")
+          init = "  bench init ${APP_INSTALL_ARGS}"
+          assert text.count(arg) == 1 and text.count(check) == 1 and text.count(init) == 1
+          text = text.replace(arg, arg + "\nARG BRISKREW_SOURCE_SHA\nCOPY --chown=frappe:frappe briskrew.git /opt/briskrew.git")
+          text = text.replace(init, "  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.file:///opt/briskrew.git.insteadOf "
+                              "GIT_CONFIG_VALUE_0=https://github.com/BriskflowAI/briskrew" + init)
           text = text.replace(check, '  test "$(git -C apps/briskrew rev-parse HEAD)" = "${BRISKREW_SOURCE_SHA}" && ' + chr(92) + chr(10) + check)
           path.write_text(text)
           PYTHON
@@ -620,6 +658,8 @@ jobs:
       - name: Launch the supervised transaction
         if: steps.config.outputs.ready == 'true'
         id: launch
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only; the VM checks commit order and the main head with it
         run: |
           set -euo pipefail
           id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -627,7 +667,7 @@ jobs:
             --zone "$GCP_ZONE" --project "$GCP_PROJECT_ID" --tunnel-through-iap --quiet
           gcloud compute scp "$RUNNER_TEMP/request.json" "${VM_NAME}:/tmp/deploy-request-$id.json" \
             --zone "$GCP_ZONE" --project "$GCP_PROJECT_ID" --tunnel-through-iap --quiet
-          "$RUNNER_TEMP/vm.sh" start "/tmp/deploy-request-$id.json"
+          "$RUNNER_TEMP/vm.sh" start "/tmp/deploy-request-$id.json" <<< "$GH_TOKEN"
 
       - name: Poll durable state, then check HTTPS from the runner
         if: steps.config.outputs.ready == 'true'

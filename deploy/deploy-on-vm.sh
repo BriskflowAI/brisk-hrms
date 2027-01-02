@@ -3,6 +3,7 @@
 # verdict <id> pass|fail; recover <id> (OWNER: access recovery before mutation;
 # full data restore after mutation can lose new writes).
 # Requests come from deploy.yml. No password enters the request or deployment record.
+# Start reads a short-lived, read-only GitHub token from standard input. Recovery needs none.
 # Persistent state/scripts: /var/lib/brisk-deploy; journal: brisk-deploy-<id>.service.
 set -Eeuo pipefail
 umask 077
@@ -742,7 +743,7 @@ preflight() {
     [[ "$sha" =~ ^[0-9a-f]{40}$ && "$previous_sha" =~ ^[0-9a-f]{40}$ ]] \
       || fail 'Cannot prove forward order; supply the matching backup folder for a restore.'
     git init -q "$RUN_DIR/ancestry"
-    git -C "$RUN_DIR/ancestry" fetch -q "https://github.com/$repo.git" "$sha" "$previous_sha"
+    git -C "$RUN_DIR/ancestry" -c "include.path=$RUN_DIR/github-auth" fetch -q "https://github.com/$repo.git" "$sha" "$previous_sha"
     git -C "$RUN_DIR/ancestry" merge-base --is-ancestor "$previous_sha" "$sha" \
       || fail 'Older or unrelated image refused without its matching backup folder.'
   fi
@@ -847,9 +848,10 @@ operation() {
   # Last possible stale-head check, inside the lock immediately before mutation.
   if [[ $(jq -r '.automatic' "$RUN_DIR/request.json") == true ]]; then
     local head
-    head=$(git ls-remote "https://github.com/$(jq -r '.repository' "$RUN_DIR/request.json").git" refs/heads/main | cut -f1)
+    head=$(git -c "include.path=$RUN_DIR/github-auth" ls-remote "https://github.com/$(jq -r '.repository' "$RUN_DIR/request.json").git" refs/heads/main | cut -f1)
     [[ "$head" == "$(jq -r '.sha' "$RUN_DIR/request.json")" ]] || fail 'Stale automatic deployment refused.'
   fi
+  rm -f "$RUN_DIR/github-auth"
   CHANGED=true
   record switching
   if [[ -n "$restore_folder" ]]; then
@@ -915,8 +917,12 @@ load_request() {
   SNAPSHOT="pre-deploy-$ID" # run ID AND attempt; owner recovery also has a unique suffix
 }
 start() {
-  local request="$1" current_phase current_id active_id
+  local request="$1" current_phase current_id active_id token=''
   load_request "$request"
+  if [[ -z "$RECOVERY_OF" ]]; then
+    IFS= read -r -t 30 token || true
+    [[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]] || fail 'A deployment needs a GitHub read token on standard input.'
+  fi
   mkdir -p "$ROOT"
   exec 8>"$LOCK"
   flock -n 8 || fail 'Another VM transaction owns the lock.'
@@ -954,11 +960,18 @@ start() {
     mv -f "$ROOT/current.tmp" "$ROOT/current.json"
     sync -f "$ROOT"
   fi
+  if [[ -n "$token" ]]; then
+    # Git config file, so the token never appears in process arguments. Removed after use.
+    printf '[http "https://github.com/"]\n\textraheader = "Authorization: Basic %s"\n' \
+      "$(printf 'x-access-token:%s' "$token" | base64 -w0)" > "$RUN_DIR/github-auth"
+  fi
   # Release the launch lock; queued state blocks other launches until operation owns it.
   flock -u 8
   systemd-run --unit="brisk-deploy-$ID" --property=Type=exec \
     --property=KillMode=mixed --property=TimeoutStopSec=900 --property=RuntimeMaxSec=5400 \
-    /bin/bash "$RUN_DIR/deploy-on-vm.sh" operate "$RUN_DIR/request.json"
+    --property="ExecStopPost=/bin/rm -f $RUN_DIR/github-auth" \
+    /bin/bash "$RUN_DIR/deploy-on-vm.sh" operate "$RUN_DIR/request.json" \
+    || { rm -f "$RUN_DIR/github-auth"; fail 'Could not start the deployment service.'; }
 }
 recover() {
   local old="$1" request
