@@ -556,6 +556,22 @@ load_backup() {
   done < <(jq -r '.objects[] | [.path,.generation,.sha256,.size] | @tsv' "$manifest")
   for site in "${SITES[@]}"; do verify_components "$dir/$site" || return 1; done
 }
+# Keep the persistent sites volume's apps.txt aligned with the active image's apps/.
+sync_apps_txt() {
+  run_backend "$BENCH_PYTHON" -c 'from pathlib import Path
+apps_dir = Path("/home/frappe/frappe-bench/apps")
+apps_txt = Path("/home/frappe/frappe-bench/sites/apps.txt")
+present = {p.name for p in apps_dir.iterdir() if p.is_dir() and ((p / p.name / "__init__.py").is_file() or (p / "pyproject.toml").is_file())}
+existing = [line.strip() for line in apps_txt.read_text().splitlines() if line.strip()] if apps_txt.exists() else []
+merged = [a for a in existing if a in present]
+for a in sorted(present):
+    if a not in merged:
+        merged.append(a)
+if "frappe" in merged:
+    merged.remove("frappe")
+    merged.insert(0, "frappe")
+apps_txt.write_text("\n".join(merged) + "\n")'
+}
 restore_data() {
   local image="$1" folder="$2" site path
   record restoring
@@ -564,6 +580,7 @@ restore_data() {
   docker pull "$image"
   set_image "$image"
   COMMAND_IMAGE=$image
+  sync_apps_txt
   SITE_STATES=$(jq -ec ' .site_states' "$RUN_DIR/restore/manifest.json")
   for site in "${SITES[@]}"; do
     path="/home/frappe/frappe-bench/sites/.brisk-deploy/$ID/restore/$site"
@@ -844,7 +861,17 @@ operation() {
     COMMAND_IMAGE=$IMAGE
     local site
     record migrating
+    sync_apps_txt
     for site in "${SITES[@]}"; do run_backend bench --site "$site" migrate; done
+    local flow_site
+    flow_site=$(jq -r '.flow_site // ""' "$RUN_DIR/request.json")
+    if [[ -n "$flow_site" ]]; then
+      run_backend bench --site "$flow_site" list-apps > "$RUN_DIR/list-apps.out"
+      if ! grep -qE '^briskrew([[:space:]]|$)' "$RUN_DIR/list-apps.out"; then
+        run_backend bench --site "$flow_site" install-app briskrew
+        run_backend bench --site "$flow_site" migrate
+      fi
+    fi
     record closed_checks
     for site in "${SITES[@]}"; do apply_scheduler_state "$site"; done
     closed_checks
@@ -876,7 +903,7 @@ load_request() {
   IMAGE=$(jq -er '.image' "$1"); valid_image "$IMAGE"
   BACKUP_BUCKET=$(jq -er '.backup_bucket' "$1")
   read -r -a SITES <<< "$(jq -er '.sites' "$1")"
-  [[ ${#SITES[@]} == 2 && "${SITES[0]}" != "${SITES[1]}" ]] || fail 'Require exactly two distinct sites.'
+  [[ ${#SITES[@]} -ge 1 && $(printf '%s\n' "${SITES[@]}" | sort -u | wc -l) == "${#SITES[@]}" ]] || fail 'Require at least one distinct site.'
   local site
   for site in "${SITES[@]}"; do [[ "$site" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ ]] || fail 'Invalid site name.'; done
   RECOVERY_OF=$(jq -r '.recovery_of // ""' "$1")

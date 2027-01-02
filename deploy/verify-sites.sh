@@ -83,10 +83,19 @@ ping_ok() { bounded_curl -fsS "https://$1/api/method/ping" | grep pong >/dev/nul
 
 # shellcheck disable=SC2329
 flow_ok() {
-  local host="$1" page asset
-  page="$(bounded_curl -fsSL "https://${host}/flow")" || return 1
-  asset="$(printf '%s' "$page" | grep -oE '(src|href)="[^"]*/assets/hrms/flow/[^"]*\.js"' | head -1 | cut -d'"' -f2)"
-  [[ -n "$asset" ]] || { echo "no flow script link found on /flow"; return 1; }
+  local host="$1" redirect status loc assets asset
+  redirect="$(bounded_curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "https://${host}/flow")" || return 1
+  status="${redirect%% *}"
+  loc="${redirect#* }"
+  case "$status" in
+    301|302|303|307|308) ;;
+    *) echo "expected redirect on /flow, got HTTP ${status}"; return 1 ;;
+  esac
+  [[ "$loc" == *"/desk/briskrew-home"* ]] || { echo "unexpected /flow redirect target: ${loc}"; return 1; }
+  bounded_curl -fsS -o /dev/null "https://${host}/assets/briskrew/css/briskrew-desk.css" || return 1
+  assets="$(bounded_curl -fsS "https://${host}/assets/assets.json")" || return 1
+  asset="$(jq -er '.["briskrew.home.island.js"] // empty' <<< "$assets")" || return 1
+  [[ -n "$asset" ]] || { echo "briskrew.home.island.js missing from assets.json"; return 1; }
   case "$asset" in
     http*) ;;
     *) asset="https://${host}${asset}" ;;
